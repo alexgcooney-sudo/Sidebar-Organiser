@@ -10,13 +10,14 @@ if [[ -z "$SDK" ]]; then
 fi
 if [[ -z "$SDK" ]]; then SDK=$(xcrun --sdk macosx --show-sdk-path); fi
 print "Using SDK: $SDK"
-APP="../output/Sidebar Organiser 0.6.3.app"
+APP="../output/Sidebar Organiser 0.6.5.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 xcrun --sdk macosx clang -isysroot "$SDK" \
   -mmacosx-version-min=14.0 -fobjc-arc -Wall -Wextra -Wno-unused-parameter \
   -Wno-deprecated-declarations -framework Cocoa -framework CoreServices -framework QuartzCore \
   FinderManager.m Groups.m ShortcutIcons.m -o "$APP/Contents/MacOS/SidebarManager"
 cp Info.plist "$APP/Contents/Info.plist"
+cp FavouriteAdded.wav FavouriteRemoved.wav "$APP/Contents/Resources/"
 cp sidebar-manager-icon.png "$APP/Contents/Resources/sidebar-manager-icon.png"
 xattr -rc "$APP" 2>/dev/null || true
 codesign --force --sign - "$APP"

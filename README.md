@@ -4,9 +4,12 @@
 
 Sidebar Organiser is a native macOS utility for organising and personalising Finder sidebar favourites. Manage frequently used files, folders, applications and network locations from one interface, with custom icons, separators, themes and backup tools.
 
-**Current development preview:** v0.6.3 (Build 13)
+**Current development preview:** v0.6.5 (Build 15)
 
 ## Features
+
+- Select a favourite before adding a separator to place it above that row. With multiple selections the first row wins. Without a selection the separator goes at the bottom.
+- Toggle the addition sparkle and removal explosion under Sidebar Organiser → Favourite Sound Effects. The setting is saved.
 
 - Add, remove, reorder, show and hide Finder favourites.
 - Add multiple files, folders or applications, and create server shortcuts.
@@ -34,7 +37,7 @@ Sidebar Organiser is a native macOS utility for organising and personalising Fin
    zsh build.sh
    ```
 
-3. Open `Sidebar Organiser 0.6.3.app` in the adjacent `output` directory. Finder reveals the build when compilation succeeds.
+3. Open `Sidebar Organiser 0.6.5.app` in the adjacent `output` directory. Finder reveals the build when compilation succeeds.
 
 For SVG import, install SwiftDraw separately using Homebrew, if available:
 
@@ -54,7 +57,7 @@ This is a development preview, not a signed and notarised distribution release. 
 
 ## Development roadmap
 
-### Planned for v0.6.4
+### Planned improvements
 
 - Batch icon changes and an Apply button in the bottom-right corner.
 - Investigate refreshing Finder icons without restarting Finder.

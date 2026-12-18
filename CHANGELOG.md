@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.5 development preview — build 15
+- Added optional sparkle and explosion sounds for successful additions and removals, including drag-out.
+- Insert separators above the first selected favourite and allow repeated labels.
+
+## 0.6.4 development preview — build 14
+- Faster drag-out removal with the original burst, cached backup details and one verification pass.
+
 ## 0.6.3 development preview — build 13
 - Add → Application… opens an application-only, multi-select picker in /Applications.
 - Reuses existing favourite insertion, backup and duplicate checks; no changes to Finder icon logic or themes.

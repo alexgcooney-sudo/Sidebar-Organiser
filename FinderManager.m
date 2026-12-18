@@ -67,6 +67,8 @@ static NSView *SOPanel(NSArray<NSView *> *views) {
 @property BOOL storageValid;
 @property Groups *groups;
 @property UInt32 snapshotSeed;
+@property(nonatomic,strong) NSSound *addedSound;
+@property(nonatomic,strong) NSSound *removedSound;
 @property NSArray<NSDictionary *> *draggedRows;
 @property (nonatomic, copy) NSString *theme;
 @property (nonatomic, copy) NSString *fontStyle;
@@ -111,11 +113,22 @@ static NSView *SOPanel(NSArray<NSView *> *views) {
 
 static void Changed(LSSharedFileListRef list,void *context) {
     FinderManager *manager=(__bridge FinderManager *)context;
-    [NSObject cancelPreviousPerformRequestsWithTarget:manager selector:@selector(refresh:) object:nil];
-    [manager performSelector:@selector(refresh:) withObject:nil afterDelay:0.2];
+    [NSObject cancelPreviousPerformRequestsWithTarget:manager selector:@selector(refreshIfChanged:) object:nil];
+    [manager performSelector:@selector(refreshIfChanged:) withObject:nil afterDelay:0.2];
 }
 
 @implementation FinderManager
+- (void)playFavouriteSound:(BOOL)added {
+    if([NSUserDefaults.standardUserDefaults boolForKey:@"MuteFavouriteSounds"])return;
+    NSSound *sound=added ? self.addedSound : self.removedSound;
+    if(sound.isPlaying)[sound stop];
+    [sound play];
+}
+- (void)toggleFavouriteSounds:(NSMenuItem *)sender {
+    BOOL mute=sender.state==NSControlStateValueOn;
+    [NSUserDefaults.standardUserDefaults setBool:mute forKey:@"MuteFavouriteSounds"];
+    sender.state=mute ? NSControlStateValueOff : NSControlStateValueOn;
+}
 - (void)showRemovalBurstForRows:(NSArray<NSDictionary *> *)rows {
     if(!rows.count || !self.table.window)return;
     NSDictionary *row=rows.firstObject;NSUInteger index=[self.rows indexOfObjectIdenticalTo:row];if(index==NSNotFound)return;
@@ -288,6 +301,13 @@ static void Changed(LSSharedFileListRef list,void *context) {
     [app.submenu addItem:[NSMenuItem separatorItem]];[app.submenu addItemWithTitle:@"Quit Sidebar Manager" action:@selector(terminate:) keyEquivalent:@"q"];
     NSMenuItem *edit=[NSMenuItem new]; [menu addItem:edit]; edit.submenu=[[NSMenu alloc] initWithTitle:@"Edit"];
     for (NSArray *entry in @[@[@"Cut",@"cut:",@"x"],@[@"Copy",@"copy:",@"c"],@[@"Paste",@"paste:",@"v"],@[@"Select All",@"selectAll:",@"a"]]) [edit.submenu addItemWithTitle:entry[0] action:NSSelectorFromString(entry[1]) keyEquivalent:entry[2]];
+    NSURL *up=[NSBundle.mainBundle URLForResource:@"FavouriteAdded" withExtension:@"wav"];
+    NSURL *down=[NSBundle.mainBundle URLForResource:@"FavouriteRemoved" withExtension:@"wav"];
+    if(up)self.addedSound=[[NSSound alloc] initWithContentsOfURL:up byReference:NO];
+    if(down)self.removedSound=[[NSSound alloc] initWithContentsOfURL:down byReference:NO];
+    NSMenuItem *sounds=[app.submenu insertItemWithTitle:@"Favourite Sound Effects" action:@selector(toggleFavouriteSounds:) keyEquivalent:@"" atIndex:3];
+    sounds.target=self;
+    sounds.state=[NSUserDefaults.standardUserDefaults boolForKey:@"MuteFavouriteSounds"] ? NSControlStateValueOff : NSControlStateValueOn;
     NSApp.mainMenu=menu;
     [self applyTheme]; [self updateThemeMenuChecks]; [self refresh:nil]; [self.window center]; [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
     if (!self.storageValid) [self message:@"Hidden shortcuts couldn’t be read" detail:@"Your saved file was left untouched. Sidebar edits are disabled until it can be recovered."];
@@ -301,6 +321,9 @@ static void Changed(LSSharedFileListRef list,void *context) {
     if (![fm createDirectoryAtURL:[self support] withIntermediateDirectories:YES attributes:nil error:&error]) { [self message:@"Couldn’t save shortcut visibility" detail:error.localizedDescription]; return NO; }
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:self.hidden format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
     if (!data || ![data writeToURL:[self hiddenFile] options:NSDataWritingAtomic error:&error]) { [self message:@"Couldn’t save shortcut visibility" detail:error.localizedDescription]; return NO; } return YES;
+}
+- (void)refreshIfChanged:(id)sender {
+    if(self.list && LSSharedFileListGetSeedValue(self.list)!=self.snapshotSeed) [self refresh:nil];
 }
 - (void)refresh:(id)sender {
     NSMutableSet *selected=[NSMutableSet new];
@@ -360,20 +383,30 @@ static void Changed(LSSharedFileListRef list,void *context) {
     if (same) for(NSUInteger i=0;i<now.count;i++) if(LSSharedFileListItemGetID(Item(now[i]))!=LSSharedFileListItemGetID(Item(self.items[i]))) {same=NO;break;}
     if(!same){[self refresh:nil];[self message:@"Finder’s list changed" detail:@"The list has been refreshed. Select the shortcuts again."];} return same;
 }
-- (BOOL)backup {
+- (BOOL)backup { return [self backupUsingLoadedRows:NO]; }
+- (BOOL)backupUsingLoadedRows:(BOOL)reuse {
     NSError *error=nil; NSURL *dir=[[[self support] URLByAppendingPathComponent:@"Backups"] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     if(![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:&error]){[self message:@"Couldn’t back up the sidebar" detail:error.localizedDescription];return NO;}
     NSMutableArray *records=[NSMutableArray new];
-    for(id item in self.items){NSURL *url=Location(item);NSMutableDictionary *r=[@{@"name":Name(item),@"url":url.absoluteString ?: @"",@"id":@(LSSharedFileListItemGetID(Item(item)))} mutableCopy];id prop=CFBridgingRelease(LSSharedFileListItemCopyProperty(Item(item),(__bridge CFStringRef)SOOverrideKey));if([prop isKindOfClass:NSString.class])r[@"iconOverride"]=prop;[records addObject:r];}
+    NSMutableDictionary *cached=[NSMutableDictionary new];
+    if(reuse && LSSharedFileListGetSeedValue(self.list)==self.snapshotSeed) {
+        for(NSDictionary *row in self.rows) if(row[@"native"])
+            cached[@(LSSharedFileListItemGetID(Item(row[@"native"])))]=row;
+    }
+    for(id item in self.items){
+        NSDictionary *loaded=cached[@(LSSharedFileListItemGetID(Item(item)))];
+        NSURL *url=loaded ? (loaded[@"url"]==NSNull.null ? nil : loaded[@"url"]) : Location(item);
+        NSMutableDictionary *r=[@{@"name":loaded ? loaded[@"name"] : Name(item),@"url":url.absoluteString ?: @"",@"id":@(LSSharedFileListItemGetID(Item(item)))} mutableCopy];id prop=CFBridgingRelease(LSSharedFileListItemCopyProperty(Item(item),(__bridge CFStringRef)SOOverrideKey));if([prop isKindOfClass:NSString.class])r[@"iconOverride"]=prop;[records addObject:r];}
     NSDictionary *state=@{@"date":NSDate.date,@"items":records,@"hidden":self.hidden,@"icons":self.iconRecords ?: @{} };
     NSData *data=[NSPropertyListSerialization dataWithPropertyList:state format:NSPropertyListXMLFormat_v1_0 options:0 error:&error];
     if(!data || ![data writeToURL:[dir URLByAppendingPathComponent:@"Snapshot.plist"] options:NSDataWritingAtomic error:&error]){[self message:@"Couldn’t back up the sidebar" detail:error.localizedDescription];return NO;}return YES;
 }
-- (NSMutableDictionary *)record:(NSDictionary *)row {
+- (NSMutableDictionary *)record:(NSDictionary *)row { return [self record:row bookmark:YES]; }
+- (NSMutableDictionary *)record:(NSDictionary *)row bookmark:(BOOL)bookmarkNeeded {
     NSUInteger slot=[self.rows indexOfObjectIdenticalTo:row];
     NSMutableDictionary *record=[@{@"id":NSUUID.UUID.UUIDString,@"name":row[@"name"],@"url":[row[@"url"] absoluteString],@"slot":@(slot==NSNotFound ? self.rows.count : slot)} mutableCopy];
     if(row[@"native"]){id prop=CFBridgingRelease(LSSharedFileListItemCopyProperty(Item(row[@"native"]),(__bridge CFStringRef)SOOverrideKey));if([prop isKindOfClass:NSString.class])record[@"iconOverride"]=prop;}
-    NSURL *url=row[@"url"]; if(url.isFileURL){NSData *bookmark=[url bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark includingResourceValuesForKeys:nil relativeToURL:nil error:nil];if(bookmark)record[@"bookmark"]=bookmark;}
+    NSURL *url=row[@"url"]; if(bookmarkNeeded && url.isFileURL){NSData *bookmark=[url bookmarkDataWithOptions:NSURLBookmarkCreationMinimalBookmark includingResourceValuesForKeys:nil relativeToURL:nil error:nil];if(bookmark)record[@"bookmark"]=bookmark;}
     return record;
 }
 - (BOOL)containsID:(UInt32)identifier {
@@ -467,7 +500,7 @@ static void Changed(LSSharedFileListRef list,void *context) {
     }
     NSUInteger insertedCount=0;for(NSURL *url in urls){BOOL duplicate=NO;for(id item in self.items)if([Location(item) isEqual:url]){duplicate=YES;break;}if(duplicate)continue;
         LSSharedFileListItemRef inserted=LSSharedFileListInsertItemURL(self.list,after,NULL,NULL,(__bridge CFURLRef)url,NULL,NULL);if(inserted){after=inserted;CFRelease(inserted);insertedCount++;}else failures++;}
-    if(insertedCount)[self showAdditionBurstAtDisplayRow:(displayRow==NSNotFound ? self.rows.count : displayRow)];[self refresh:nil];if(failures)[self message:@"Some shortcuts couldn’t be added" detail:@"Check that their locations are available."];
+    if(insertedCount){[self playFavouriteSound:YES];[self showAdditionBurstAtDisplayRow:(displayRow==NSNotFound ? self.rows.count : displayRow)];}[self refresh:nil];if(failures)[self message:@"Some shortcuts couldn’t be added" detail:@"Check that their locations are available."];
 }
 - (void)addURLs:(NSArray<NSURL *> *)urls { [self addURLs:urls atDisplayRow:NSNotFound]; }
 - (void)add:(id)sender { NSOpenPanel *panel=[NSOpenPanel openPanel];panel.canChooseFiles=YES;panel.canChooseDirectories=YES;panel.allowsMultipleSelection=YES;panel.prompt=@"Add Shortcuts";if([panel runModal]==NSModalResponseOK)[self addURLs:panel.URLs]; }
@@ -518,6 +551,7 @@ static void Changed(LSSharedFileListRef list,void *context) {
         else {failures++;[diagnostics addObject:[NSString stringWithFormat:@"Item %u: Finder status %d (%@)",identifier,(int)result,now?(@"check current Finder list"):@"snapshot unavailable"]];}
     }
     if(![self saveHidden]){self.hidden=previous;[removed filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *r,NSDictionary *bindings){return r[@"parked"]==nil;}]];}
+    if(removed.count || unavailableRemoved)[self playFavouriteSound:NO];
     if(removed.count){[self.undoStack addObject:[removed copy]];while(self.undoStack.count>10)[self.undoStack removeObjectAtIndex:0];}
     [self refresh:nil];self.status.stringValue=[NSString stringWithFormat:@"Removed %lu shortcuts (%lu unavailable; no Undo). Original files unchanged.",(unsigned long)(removed.count+unavailableRemoved),(unsigned long)unavailableRemoved];
     if(failures)[self message:@"Some shortcuts weren’t confirmed removed" detail:[NSString stringWithFormat:@"The current Finder list is shown. Undo is available only for successful removals with known destinations.\n%@",[diagnostics componentsJoinedByString:@"\n"]]];
@@ -592,7 +626,18 @@ static void Changed(LSSharedFileListRef list,void *context) {
 - (void)groups:(id)sender { if(!self.groups){NSMutableArray *records=[NSMutableArray new];for(id item in self.items){NSURL *url=Location(item);[records addObject:@{@"name":Name(item),@"url":url.absoluteString ?: @""}];}self.groups=[[Groups alloc] initWithFinderItems:records];}[self.groups show]; }
 - (void)newSection:(id)sender { [self groups:nil]; [self.groups newSection]; }
 - (void)divider:(id)sender {
-    NSString *label=[self ask:@"Add a separator alias to Finder" detail:@"This creates a real macOS alias in Documents/Sidebar Manager Separators, then adds that alias to Finder’s sidebar. Drag it between your jobs or assets afterwards. Leave the label blank for a plain line." initial:@""];
+    NSUInteger selected=self.table.selectedRowIndexes.firstIndex;
+    NSString *anchor=selected<self.rows.count ? self.rows[selected][@"key"] : nil;
+    NSString *position=anchor ? [NSString stringWithFormat:@"Insert above “%@”.",self.rows[selected][@"name"]] : @"Insert at the bottom.";
+    NSString *detail=[position stringByAppendingString:@" Leave the label blank for a plain line. The alias is saved in Documents/Sidebar Manager Separators."];
+    NSString *label=[self ask:@"Add a separator alias to Finder" detail:detail initial:@""];
+    NSUInteger insertion=NSNotFound;
+    if(label && anchor){
+        insertion=[self.rows indexOfObjectPassingTest:^BOOL(NSDictionary *row, NSUInteger idx, BOOL *stop){
+            return [row[@"key"] isEqual:anchor];
+        }];
+        if(insertion==NSNotFound){[self message:@"The selected shortcut changed" detail:@"Select a favourite and try again."];return;}
+    }
     if(!label)return;
     if([label rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/:\n\r"]].location!=NSNotFound || label.length>60){[self message:@"Use a shorter label" detail:@"Use up to 60 characters, without slashes, colons or line breaks."];return;}
     NSString *name=label.length ? [NSString stringWithFormat:@"──── %@ ────",label] : @"────────────────";
@@ -602,9 +647,17 @@ static void Changed(LSSharedFileListRef list,void *context) {
     NSError *error=nil;
     if(![NSFileManager.defaultManager createDirectoryAtURL:target withIntermediateDirectories:YES attributes:nil error:&error]){[self message:@"Couldn’t create the separator folder" detail:error.localizedDescription];return;}
     NSURL *alias=[container URLByAppendingPathComponent:name];
+    // Keep repeated blank lines and identical labels independent.
+    if([NSFileManager.defaultManager fileExistsAtPath:alias.path]){
+        NSURL *folder=[container URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        if(![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&error]){
+            [self message:@"Couldn’t create the separator folder" detail:error.localizedDescription];return;
+        }
+        alias=[folder URLByAppendingPathComponent:name];
+    }
     NSData *bookmark=[target bookmarkDataWithOptions:NSURLBookmarkCreationSuitableForBookmarkFile includingResourceValuesForKeys:nil relativeToURL:nil error:&error];
     if(!bookmark || ![NSURL writeBookmarkData:bookmark toURL:alias options:0 error:&error]){[self message:@"Couldn’t create the separator alias" detail:error.localizedDescription ?: @"macOS did not accept the alias file."];return;}
-    [self addURLs:@[alias]];
+    [self addURLs:@[alias] atDisplayRow:insertion];
 }
 - (id<NSPasteboardWriting>)tableView:(NSTableView *)view pasteboardWriterForRow:(NSInteger)index {
     NSDictionary *row=self.rows[index];if(!row[@"native"])return nil;
@@ -633,6 +686,10 @@ static void Changed(LSSharedFileListRef list,void *context) {
     if(success)for(NSUInteger i=0;i<desired.count;i++)if(LSSharedFileListItemGetID(Item(desired[i]))!=LSSharedFileListItemGetID(Item(self.items[i]))){success=NO;break;}
     if(!success)[self message:@"Finder couldn’t confirm the complete reorder" detail:@"The current order is shown. Your files and folders are unchanged."];else self.status.stringValue=@"Updated the shortcut order in Finder.";return success;
 }
+- (void)tableView:(NSTableView *)view draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)point forRowIndexes:(NSIndexSet *)indexes {
+    session.animatesToStartingPositionsOnCancelOrFail=NO;
+    self.draggedRows=[self.rows objectsAtIndexes:indexes];
+}
 - (void)tableView:(NSTableView *)view draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
     NSArray *dragged=self.draggedRows;self.draggedRows=nil;
     if(operation!=NSDragOperationNone || !dragged.count)return;
@@ -640,16 +697,57 @@ static void Changed(LSSharedFileListRef list,void *context) {
     if(NSPointInRect(local,view.bounds))return;
     NSMutableArray *valid=[NSMutableArray new];
     for(NSDictionary *row in dragged) if(row[@"native"] && row[@"url"]!=NSNull.null) [valid addObject:row];
-    if(!valid.count || ![self current] || ![self backup])return;
+    if(!valid.count || ![self current])return;
+    for(NSDictionary *row in valid) if([self.rows indexOfObjectIdenticalTo:row]==NSNotFound)return;
+    UInt32 seed=self.snapshotSeed;
+    BOOL stable=LSSharedFileListGetSeedValue(self.list)==seed;
     [self showRemovalBurstForRows:valid];
+    [self.window displayIfNeeded];
+    [CATransaction flush];
+    if(![self backupUsingLoadedRows:YES])return;
+    if(!stable || LSSharedFileListGetSeedValue(self.list)!=seed){
+        [self refresh:nil];self.status.stringValue=@"Sidebar changed. Please drag again.";return;
+    }
     NSMutableArray *removed=[NSMutableArray new];
+    NSMutableIndexSet *itemIndexes=[NSMutableIndexSet indexSet], *rowIndexes=[NSMutableIndexSet indexSet];
     for(NSDictionary *row in valid){
         NSUInteger index=[self.items indexOfObjectIdenticalTo:row[@"native"]];
         if(index==NSNotFound)continue;
-        NSMutableDictionary *record=[self record:row];record[@"beforeID"]=index>0 ? @(LSSharedFileListItemGetID(Item(self.items[index-1]))) : @0;record[@"oldID"]=@(LSSharedFileListItemGetID(Item(row[@"native"])));
-        if(LSSharedFileListItemRemove(self.list,Item(row[@"native"]))==noErr && ![self containsID:[record[@"oldID"] unsignedIntValue]]) [removed addObject:record];
+        // Undo reinserts by URL and override. No filesystem bookmark is required.
+        NSMutableDictionary *record=[self record:row bookmark:NO];
+        record[@"beforeID"]=index ? @(LSSharedFileListItemGetID(Item(self.items[index-1]))) : @0;
+        record[@"oldID"]=@(LSSharedFileListItemGetID(Item(row[@"native"])));
+        if(LSSharedFileListItemRemove(self.list,Item(row[@"native"]))==noErr){
+            [removed addObject:record];
+            [itemIndexes addIndex:index];
+            [rowIndexes addIndex:[self.rows indexOfObjectIdenticalTo:row]];
+        }
     }
-    if(removed.count){[self.undoStack addObject:[removed copy]];while(self.undoStack.count>10)[self.undoStack removeObjectAtIndex:0];[self refresh:nil];self.status.stringValue=[NSString stringWithFormat:@"Removed %lu shortcuts from Finder. Original files and folders are unchanged.",(unsigned long)removed.count];}
+    UInt32 latest=0;
+    NSArray *now=CFBridgingRelease(LSSharedFileListCopySnapshot(self.list,&latest));
+    NSMutableArray *remaining=[self.items mutableCopy];
+    [remaining removeObjectsAtIndexes:itemIndexes];
+    BOOL matches=now && now.count==remaining.count;
+    for(NSUInteger i=0;matches && i<now.count;i++)
+        matches=LSSharedFileListItemGetID(Item(now[i]))==LSSharedFileListItemGetID(Item(remaining[i]));
+    if(!matches){
+        if(!now){[self refresh:nil];self.status.stringValue=@"Couldn’t verify removal. Check Finder before continuing.";return;}
+        NSMutableSet *present=[NSMutableSet new];
+        for(id item in now)[present addObject:@(LSSharedFileListItemGetID(Item(item)))];
+        for(NSDictionary *entry in [removed copy])if([present containsObject:entry[@"oldID"]])[removed removeObject:entry];
+        [self refresh:nil];
+    }else if(removed.count){
+        NSMutableArray *rows=[self.rows mutableCopy];
+        [rows removeObjectsAtIndexes:rowIndexes];
+        self.items=remaining;self.rows=rows;self.snapshotSeed=latest;
+        [view removeRowsAtIndexes:rowIndexes withAnimation:NSTableViewAnimationEffectNone];
+    }
+    if(removed.count){
+        [self playFavouriteSound:NO];
+        [self.undoStack addObject:[removed copy]];
+        while(self.undoStack.count>10)[self.undoStack removeObjectAtIndex:0];
+    }
+    self.status.stringValue=[NSString stringWithFormat:@"Removed %lu of %lu shortcuts from Finder. Original files unchanged.",(unsigned long)removed.count,(unsigned long)valid.count];
 }
 @end
 int main(int argc,const char *argv[]){@autoreleasepool{NSApplication *app=NSApplication.sharedApplication;app.activationPolicy=NSApplicationActivationPolicyRegular;FinderManager *manager=[FinderManager new];app.delegate=manager;[app run];return 0;}}
