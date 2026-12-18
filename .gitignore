@@ -1,0 +1,24 @@
+# macOS metadata
+.DS_Store
+._*
+
+# Build products and local development files
+output/
+build/
+DerivedData/
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.xcuserstate
+xcuserdata/
+*.bak
+
+# Private Finder configurations and backups
+Before.plist
+*.sidebarsetup
+Shortcut Icons.plist
+Icon Helpers/
+Backups/
+backups/
+*Chat Export*
